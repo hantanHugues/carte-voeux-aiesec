@@ -24,6 +24,11 @@ body{margin:0;background:#9A0000;color:#2B2420;font:16px/26px Lato,"Segoe UI",He
 [contenteditable]{outline:1px dashed transparent;outline-offset:4px;cursor:text}
 [contenteditable]:hover{outline-color:#7F9A5B}
 [contenteditable]:focus{outline:2px solid #7F9A5B}
+.mobile #copier,.mobile #telecharger{display:none}
+.mobile .barre{position:static}
+.mobile .barre label{flex-basis:100%}
+.mobile .barre input{font-size:16px}
+#apercu{display:block;width:min(600px,100%);margin:0 auto}
 </style>
 </head>
 <body>
@@ -31,9 +36,11 @@ body{margin:0;background:#9A0000;color:#2B2420;font:16px/26px Lato,"Segoe UI",He
   <label>Objet <input id="objet"></label>
   <button id="copier-objet">Copier l’objet</button>
   <button id="copier" class="principal">Copier pour Gmail</button>
+  <button id="image">Télécharger en image</button>
   <button id="telecharger">Télécharger le mail</button>
   <p id="etat" role="status">Cliquez sur un texte de la carte pour le modifier, puis copiez-la et collez-la dans Gmail, depuis un ordinateur.</p>
 </div>
+<div id="sortie"></div>
 <div class="carte">
   <div class="haut" id="haut">
     <div id="titre" contenteditable="plaintext-only" role="textbox" aria-label="Titre" spellcheck="false"></div>
@@ -79,7 +86,61 @@ function dessiner() {
     l.forEach((t, i) => { const k = x.measureText(t), a = k.fontBoundingBoxAscent, d = k.fontBoundingBoxDescent;
       x.fillText(t, 300, y + i * lh + (lh - a - d) / 2 + a); }); };
   bloc(m.t, m.yT, m.lT, m.tT, '#9A0000'); bloc(m.v, m.yV, m.lV, m.tV, '#2B2420');
-  return c.toDataURL('image/png');
+  return c;
+}
+// Texte du message découpé en paragraphes de mots stylés, pour l'image complète
+function paragraphes() {
+  const ps = [];
+  const nouveau = () => { ps.push([]); };
+  const lire = (n, g, i) => {
+    if (n.nodeType === 3) { if (!ps.length) nouveau();
+      n.data.split(/([ \t\r\n]+)/).forEach(s => { if (s) ps.at(-1).push(/^[ \t\r\n]+$/.test(s) ? {esp: true} : {s, g, i}); }); return; }
+    if (n.nodeType !== 1) return;
+    if (n.tagName === 'BR') { if (!ps.length) nouveau(); ps.at(-1).push({br: true}); return; }
+    const bloc = /^(P|DIV)$/.test(n.tagName); if (bloc) nouveau();
+    n.childNodes.forEach(e => lire(e, g || /^(B|STRONG)$/.test(n.tagName), i || /^(I|EM)$/.test(n.tagName)));
+    if (bloc && n.nextSibling) nouveau();
+  };
+  $('corps').childNodes.forEach(n => lire(n, false, false));
+  return ps.filter(p => p.some(m => m.s));
+}
+// Carte entière en une image : texte plus grand, pour rester lisible sur un téléphone
+function carteEntiere() {
+  const haut = dessiner(), h1 = haut.height / 2, T = 21, LH = 32, MAX = 446;
+  const police = m => `${m.i ? 'italic ' : ''}${m.g ? 'bold ' : ''}${T}px Lato,"Segoe UI",Roboto,Helvetica,Arial,sans-serif`;
+  const larg = m => { ctx.font = police(m); return ctx.measureText(m.s).width; };
+  ctx.font = police({}); const ESP = ctx.measureText(' ').width;
+  const couper = (p, max) => {
+    const rs = []; let l = [], w = 0, esp = false;
+    const fin = () => { rs.push({l, w}); l = []; w = 0; esp = false; };
+    for (const m of p) {
+      if (m.br) { fin(); continue; }
+      if (m.esp) { esp = l.length > 0; continue; }
+      const k = larg(m);
+      if (esp && w + ESP + k > max) fin();
+      const x = w + (esp ? ESP : 0);
+      l.push({...m, x}); w = x + k; esp = false;
+    }
+    if (l.length) fin();
+    return rs;
+  };
+  const rangs = []; let y = h1 + 26;
+  for (const p of paragraphes()) {
+    // Lignes équilibrées : la plus petite largeur qui garde le même nombre de lignes
+    let rs = couper(p, MAX);
+    for (let max = MAX - 8; max > 200; max -= 8) { const e = couper(p, max); if (e.length > rs.length) break; rs = e; }
+    for (const q of rs) { rangs.push({...q, y}); y += LH; }
+    y += 16;
+  }
+  const b = $('bas'), hb = 528 * b.naturalHeight / b.naturalWidth, H = Math.ceil(y + 6 + hb) + 24;
+  const c = document.createElement('canvas'), x = c.getContext('2d');
+  c.width = 1200; c.height = H * 2; x.scale(2, 2);
+  x.fillStyle = '#9A0000'; x.fillRect(0, 0, 600, H);
+  x.fillStyle = '#FFF9E9'; x.fillRect(36, h1 - 1, 528, H - 24 - h1 + 1);
+  x.drawImage(haut, 36, 0, 528, h1); x.drawImage(b, 36, H - 24 - hb, 528, hb);
+  x.fillStyle = '#2B2420'; x.textBaseline = 'middle';
+  for (const q of rangs) for (const m of q.l) { x.font = police(m); x.fillText(m.s, 300 - Math.min(q.w, 528) / 2 + m.x, q.y + LH / 2); }
+  return c;
 }
 // Ne garde que la mise en forme simple, avec des styles lisibles par Gmail
 const echap = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -101,7 +162,7 @@ function propre(n) {
 const corps = () => [...$('corps').childNodes].map(propre).join('');
 function mail() {
   const alt = echap(lignes($('titre')).join(' ') + '. ' + lignes($('voeu')).join(' '));
-  const v = {HAUT: dessiner(), BAS: $('bas').src, ALT: alt, CORPS: corps()};
+  const v = {HAUT: dessiner().toDataURL('image/png'), BAS: $('bas').src, ALT: alt, CORPS: corps()};
   return GABARIT.replace(/%%(HAUT|BAS|ALT|CORPS)%%/g, (_, k) => v[k]);
 }
 const texte = () => [$('titre').innerText, $('voeu').innerText, $('corps').innerText].join('\n\n');
@@ -120,6 +181,28 @@ function copier(html, brut) {
 }
 $('copier').onclick = () => { const m = manque();
   dire(copier(mail(), texte()) ? 'Mail copié. Dans Gmail, ouvrez un nouveau message et faites Ctrl+V.' + (m ? ' ' + m : '') : 'La copie a été bloquée. Utilisez « Télécharger le mail ».'); };
+// L'application Gmail retire la mise en page au collage : sur téléphone, on partage la carte en image
+const MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+if (MOBILE) {
+  document.documentElement.classList.add('mobile');
+  $('image').textContent = 'Partager la carte'; $('image').classList.add('principal');
+  dire('Touchez un texte de la carte pour le modifier, puis partagez-la et choisissez Gmail.');
+}
+$('image').onclick = async () => {
+  const m = manque(); if (m) return dire(m);
+  const url = carteEntiere().toDataURL('image/png');
+  const f = new File([Uint8Array.from(atob(url.split(',')[1]), c => c.charCodeAt(0))], 'carte-de-voeux.png', {type: 'image/png'});
+  if (MOBILE && navigator.canShare && navigator.canShare({files: [f]})) {
+    try { await navigator.share({files: [f], title: $('objet').value}); return dire('Carte partagée. Vérifiez l’objet dans Gmail avant d’envoyer.'); }
+    catch (e) { if (e.name === 'AbortError') return dire('Partage annulé.'); }
+  }
+  if (MOBILE) {
+    const i = Object.assign(new Image(), {id: 'apercu', alt: 'Carte de vœux complète', src: url});
+    $('sortie').replaceChildren(i); return dire('Appuyez longuement sur l’image ci-dessous pour l’enregistrer, puis ajoutez-la dans Gmail.');
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000); dire('Image téléchargée.');
+};
 $('copier-objet').onclick = () => dire(copier('', $('objet').value) ? 'Objet copié.' : 'La copie a été bloquée. Sélectionnez l’objet et faites Ctrl+C.');
 $('telecharger').onclick = () => { const m = manque(); if (m) return dire(m);
   const a = document.createElement('a');
